@@ -24,6 +24,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -73,8 +74,60 @@
             </StackPanel>
         </DockPanel>
 
+        <!-- What drives the shakers: the first choice to make, so it gets its own bar -->
+        <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,12" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,20,0" Width="200">
+                    <TextBlock Text="What drives your shakers" FontSize="16" FontWeight="Bold" />
+                    <TextBlock Text="Pick game audio, live game telemetry, or both." TextWrapping="Wrap"
+                               Foreground="{StaticResource MutedTextBrush}" FontSize="11" Margin="0,2,0,0" />
+                </StackPanel>
+                <ListBox ItemsSource="{Binding SourceOptions}" SelectedItem="{Binding SelectedSource}"
+                         Background="Transparent" BorderThickness="0" Padding="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Rows="1" />
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Cursor" Value="Hand" />
+                            <Setter Property="Margin" Value="0,0,8,0" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border x:Name="Bg" CornerRadius="8" Padding="14,10" BorderThickness="1"
+                                                Background="{StaticResource RaisedBrush}" BorderBrush="{StaticResource LineBrush}">
+                                            <StackPanel>
+                                                <TextBlock x:Name="Title" Text="{Binding Name}" FontSize="16" FontWeight="Bold"
+                                                           Foreground="{StaticResource TextBrush}" />
+                                                <TextBlock x:Name="Desc" Text="{Binding Description}" FontSize="11" TextWrapping="Wrap"
+                                                           Foreground="{StaticResource MutedTextBrush}" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Bg" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="Bg" Property="Background" Value="{StaticResource AccentBrush}" />
+                                                <Setter TargetName="Bg" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                                <Setter TargetName="Title" Property="Foreground" Value="#1A0D02" />
+                                                <Setter TargetName="Desc" Property="Foreground" Value="#3A1E06" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                </ListBox>
+            </DockPanel>
+        </Border>
+
         <!-- Source / destination -->
-        <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,12">
+        <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,0,0,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="220" />
@@ -84,8 +137,6 @@
                     <ColumnDefinition Width="130" />
                     <ColumnDefinition Width="16" />
                     <ColumnDefinition Width="130" />
-                    <ColumnDefinition Width="16" />
-                    <ColumnDefinition Width="150" />
                     <ColumnDefinition Width="16" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
@@ -118,17 +169,11 @@
                               ToolTip="Auto follows your Windows default device. Override if you use Windows Sonic or a virtual 7.1 headset." />
                 </StackPanel>
 
-                <StackPanel Grid.Column="8">
-                    <TextBlock Style="{StaticResource Caption}" Text="SOURCE" />
-                    <ComboBox ItemsSource="{Binding SourceOptions}" SelectedItem="{Binding SelectedSource}"
-                              DisplayMemberPath="Name" ToolTip="{Binding SourceDescription}" />
-                </StackPanel>
-
-                <Button Grid.Column="10" VerticalAlignment="Bottom" Content="Refresh" Command="{Binding RefreshCommand}"
+                <Button Grid.Column="8" VerticalAlignment="Bottom" Content="Refresh" Command="{Binding RefreshCommand}"
                         Padding="14,6" />
 
                 <!-- Telemetry connection: only when the source uses telemetry -->
-                <Grid Grid.Row="2" Grid.ColumnSpan="11" Margin="0,12,0,0"
+                <Grid Grid.Row="2" Grid.ColumnSpan="9" Margin="0,12,0,0"
                       Visibility="{Binding ShowTelemetry, Converter={StaticResource BoolToVis}}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="220" />
@@ -154,7 +199,7 @@
                     </StackPanel>
                 </Grid>
 
-                <WrapPanel Grid.Row="1" Grid.ColumnSpan="11" Margin="0,12,0,0">
+                <WrapPanel Grid.Row="1" Grid.ColumnSpan="9" Margin="0,12,0,0">
                     <TextBlock Text="{Binding CaptureStatus}" Margin="0,0,20,0" FontWeight="SemiBold" />
                     <TextBlock Text="{Binding OutputStatus}" Margin="0,0,20,0" Foreground="{StaticResource MutedTextBrush}" />
                     <TextBlock Text="{Binding DefaultDeviceText}" Margin="0,0,20,0" Foreground="{StaticResource MutedTextBrush}" />
@@ -166,7 +211,7 @@
         </Border>
 
         <!-- Routing matrix -->
-        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="12">
+        <Border Grid.Row="3" Style="{StaticResource Card}" Padding="12">
             <DockPanel>
                 <TextBlock DockPanel.Dock="Top" Foreground="{StaticResource WarnBrush}" TextWrapping="Wrap" Margin="4,0,4,10"
                            Text="{Binding Warning}">
@@ -410,7 +455,7 @@
         </Border>
 
         <!-- Test tone + profile -->
-        <Border Grid.Row="3" Style="{StaticResource Card}" Margin="0,12,0,0">
+        <Border Grid.Row="4" Style="{StaticResource Card}" Margin="0,12,0,0">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />

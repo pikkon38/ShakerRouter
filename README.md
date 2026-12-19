@@ -60,7 +60,7 @@ effects you feel, instead of (or as well as) copying the game's sound.
 server.game.telemetry.enabled = 1
 ```
 
-**Turn it on in the app.** Set **Source** at the top to **Telemetry** or **Both**:
+**Turn it on in the app.** In the **What drives your shakers** bar at the top, pick **Telemetry** or **Both**:
 
 - **Game audio:** the audio matrix only, as before.
 - **Telemetry:** telemetry effects only. Game audio is not used.
