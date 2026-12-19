@@ -5,6 +5,21 @@
         Background="{StaticResource BgBrush}" Foreground="{StaticResource TextBrush}"
         WindowStartupLocation="CenterScreen">
 
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+
+        <!-- Test button on a telemetry row: plays that effect at full strength -->
+        <Style x:Key="EffectTestButton" TargetType="Button" BasedOn="{StaticResource TestButton}">
+            <Setter Property="Content" Value="Test" />
+            <Setter Property="Width" Value="64" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsTesting}" Value="True">
+                    <Setter Property="Content" Value="Stop" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
     <Grid Margin="20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -70,9 +85,12 @@
                     <ColumnDefinition Width="16" />
                     <ColumnDefinition Width="130" />
                     <ColumnDefinition Width="16" />
+                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="16" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
@@ -100,14 +118,49 @@
                               ToolTip="Auto follows your Windows default device. Override if you use Windows Sonic or a virtual 7.1 headset." />
                 </StackPanel>
 
-                <Button Grid.Column="8" VerticalAlignment="Bottom" Content="Refresh" Command="{Binding RefreshCommand}"
+                <StackPanel Grid.Column="8">
+                    <TextBlock Style="{StaticResource Caption}" Text="SOURCE" />
+                    <ComboBox ItemsSource="{Binding SourceOptions}" SelectedItem="{Binding SelectedSource}"
+                              DisplayMemberPath="Name" ToolTip="{Binding SourceDescription}" />
+                </StackPanel>
+
+                <Button Grid.Column="10" VerticalAlignment="Bottom" Content="Refresh" Command="{Binding RefreshCommand}"
                         Padding="14,6" />
 
-                <WrapPanel Grid.Row="1" Grid.ColumnSpan="9" Margin="0,12,0,0">
+                <!-- Telemetry connection: only when the source uses telemetry -->
+                <Grid Grid.Row="2" Grid.ColumnSpan="11" Margin="0,12,0,0"
+                      Visibility="{Binding ShowTelemetry, Converter={StaticResource BoolToVis}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="220" />
+                        <ColumnDefinition Width="16" />
+                        <ColumnDefinition Width="260" />
+                        <ColumnDefinition Width="16" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Style="{StaticResource Caption}" Text="TELEMETRY ADDRESS" />
+                        <TextBox Text="{Binding TelemetryAddress, UpdateSourceTrigger=LostFocus}" Padding="4,3"
+                                 ToolTip="Where the game's telemetry service listens. 127.0.0.1:2942 unless you changed it." />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Style="{StaticResource Caption}" Text="PASSPHRASE (OPTIONAL)" />
+                        <PasswordBox x:Name="PassphraseBox" Padding="4,3" PasswordChanged="Passphrase_Changed"
+                                     ToolTip="In the game: Options > Comms, FOIP, VR &amp; Head Tracking. Leave empty to read it from your game profile." />
+                    </StackPanel>
+                    <StackPanel Grid.Column="4" VerticalAlignment="Bottom">
+                        <TextBlock Text="{Binding PassphraseSourceText}" Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap" />
+                        <TextBlock Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"
+                                   Text="Turn telemetry on in the game: add server.game.telemetry.enabled = 1 to user.cfg in your game folder (e.g. ...\StarCitizen\LIVE)." />
+                    </StackPanel>
+                </Grid>
+
+                <WrapPanel Grid.Row="1" Grid.ColumnSpan="11" Margin="0,12,0,0">
                     <TextBlock Text="{Binding CaptureStatus}" Margin="0,0,20,0" FontWeight="SemiBold" />
                     <TextBlock Text="{Binding OutputStatus}" Margin="0,0,20,0" Foreground="{StaticResource MutedTextBrush}" />
                     <TextBlock Text="{Binding DefaultDeviceText}" Margin="0,0,20,0" Foreground="{StaticResource MutedTextBrush}" />
-                    <TextBlock Text="{Binding ActiveLayoutText}" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding ActiveLayoutText}" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" Margin="0,0,20,0" />
+                    <TextBlock Text="{Binding TelemetryStatus}" FontWeight="SemiBold" Foreground="{StaticResource TestBrush}"
+                               Visibility="{Binding ShowTelemetry, Converter={StaticResource BoolToVis}}" />
                 </WrapPanel>
             </Grid>
         </Border>
@@ -188,7 +241,8 @@
                         </StackPanel>
 
                         <!-- Rows: one per game channel -->
-                        <ItemsControl ItemsSource="{Binding Inputs}">
+                        <ItemsControl ItemsSource="{Binding Inputs}"
+                                      Visibility="{Binding ShowAudioMatrix, Converter={StaticResource BoolToVis}}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal">
@@ -237,6 +291,70 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+
+                        <!-- Telemetry rows: one per effect, grouped -->
+                        <StackPanel Visibility="{Binding ShowTelemetry, Converter={StaticResource BoolToVis}}" Margin="0,10,0,0">
+                            <DockPanel Margin="4,0,0,4">
+                                <Button DockPanel.Dock="Left" Content="Reset telemetry routes" Command="{Binding ResetTelemetryCommand}"
+                                        Padding="10,3" Margin="0,0,12,0" FontSize="11" />
+                                <TextBlock Style="{StaticResource Caption}" VerticalAlignment="Center" FontWeight="Normal" Margin="0"
+                                           Text="TELEMETRY EFFECTS. Each live game value plays as a rumble, pulse or hit. Route each one to any shaker. Test plays it at full strength." />
+                            </DockPanel>
+                            <ItemsControl ItemsSource="{Binding TelemetryRows}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Group}" Style="{StaticResource Caption}" Margin="4,10,0,2"
+                                                       Foreground="{StaticResource AccentBrush}"
+                                                       Visibility="{Binding FirstInGroup, Converter={StaticResource BoolToVis}}" />
+                                            <StackPanel Orientation="Horizontal">
+                                                <Grid Width="170" Margin="4,0,0,0" VerticalAlignment="Center" ToolTip="{Binding Description}">
+                                                    <StackPanel Margin="0,0,12,0">
+                                                        <DockPanel>
+                                                            <TextBlock DockPanel.Dock="Right" Text="{Binding KindText}" FontSize="10"
+                                                                       Foreground="{StaticResource MutedTextBrush}" VerticalAlignment="Center" />
+                                                            <TextBlock Text="{Binding Name}" FontWeight="Bold" TextTrimming="CharacterEllipsis" />
+                                                        </DockPanel>
+                                                        <ProgressBar Style="{StaticResource Meter}" Maximum="1" Value="{Binding Level, Mode=OneWay}" Margin="0,4,0,0" />
+                                                    </StackPanel>
+                                                </Grid>
+                                                <ItemsControl ItemsSource="{Binding Cells}">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <StackPanel Orientation="Horizontal" />
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Slider Style="{StaticResource CellFader}" Value="{Binding Percent}"
+                                                                    PreviewMouseWheel="Fader_MouseWheel"
+                                                                    PreviewMouseLeftButtonDown="Fader_MouseDown"
+                                                                    PreviewMouseMove="Fader_MouseMove"
+                                                                    PreviewMouseLeftButtonUp="Fader_MouseUp"
+                                                                    PreviewMouseRightButtonUp="Cell_RightClick" />
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+
+                                                <!-- Effect level and test -->
+                                                <StackPanel Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center">
+                                                    <Slider Width="130" Minimum="0" Maximum="200" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                            VerticalAlignment="Center" Cursor="SizeWE"
+                                                            Value="{Binding Percent}" PreviewMouseWheel="Fader_MouseWheel"
+                                                            PreviewMouseLeftButtonDown="Fader_MouseDown"
+                                                            PreviewMouseMove="Fader_MouseMove"
+                                                            PreviewMouseLeftButtonUp="Fader_MouseUp"
+                                                            ToolTip="Level of this effect on every output, up to 200%. Drag left/right (Shift: fine). Scroll: 5%." />
+                                                    <TextBlock Width="44" Margin="8,0,8,0" VerticalAlignment="Center" FontWeight="SemiBold"
+                                                               Text="{Binding Percent, StringFormat='{}{0:0}%'}" />
+                                                    <Button Style="{StaticResource EffectTestButton}" Command="{Binding TestCommand}" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
 
                         <!-- Channel strips under each output column -->
                         <StackPanel Orientation="Horizontal" Margin="0,14,0,0">

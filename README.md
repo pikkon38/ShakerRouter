@@ -48,6 +48,59 @@ Settings and routing profiles live in `%APPDATA%\ShakerRouter\settings.json`. Ne
 
 Everything saves automatically to `%AppData%\ShakerRouter\settings.json`.
 
+## Telemetry mode
+
+Star Citizen can share live game data with apps on your PC. Shaker Router can turn that data into
+effects you feel, instead of (or as well as) copying the game's sound.
+
+**Turn it on in the game.** Add this line to `user.cfg` in your game folder (for example
+`C:\Program Files\Roberts Space Industries\StarCitizen\LIVE\user.cfg`; create the file if it doesn't exist):
+
+```
+server.game.telemetry.enabled = 1
+```
+
+**Turn it on in the app.** Set **Source** at the top to **Telemetry** or **Both**:
+
+- **Game audio:** the audio matrix only, as before.
+- **Telemetry:** telemetry effects only. Game audio is not used.
+- **Both:** game audio and telemetry effects mixed together.
+
+The app reads the telemetry passphrase from your game profile on its own. If the status says the
+passphrase was refused, copy it in the game from **Options > Comms, FOIP, VR & Head Tracking** and paste
+it into the Passphrase box. A pasted passphrase is stored encrypted for your Windows user. Clear the box to go
+back to the game profile.
+
+**Route the effects.** A second matrix lists each effect, grouped as Flight, Force feedback, Landing,
+Combat, Ship and Character. Each row works like a game channel row. A fader into each shaker, a level
+slider (up to 200%, because some values are small), and a meter that shows the effect playing. **Test**
+plays that effect at full strength through its routes so you can feel where it lands. The effects then
+go through each output's filters, gain and the master volume, just like audio.
+
+| Effect | Feels like | Driven by |
+|---|---|---|
+| Speed, G-force, Afterburner, Atmosphere buffet | rumble | speed, G meter, boost output, air density × speed |
+| Boost kick | hit | engaging the afterburner |
+| Stall warning | fast pulse | the game's stick shaker |
+| Pitch, Roll, Yaw, Strafe (3 axes) | rumble | the game's force feedback per axis |
+| Touchdown, Gear locked | hit | landing (harder landings hit harder), gear finishing |
+| Gear moving | rumble | gear, VTOL or transformation moving |
+| Gun recoil | pulse | the game's recoil value while firing |
+| Taking hits, Shield damage, Hull damage | hit | HIT lamp, shield drops, health drops |
+| Missile warning, Proximity warning | pulse | warning lamps |
+| Countermeasure | hit | a flare or chaff charge firing |
+| Engines on, Quantum spool, Quantum travel | rumble | engine power, quantum drive state |
+| Quantum jump/exit | hit | quantum travel starting and ending |
+| Heartbeat | double pulse | your character's heart rate |
+| Seat in/out, Downed or dead | hit | game events |
+
+Telemetry routes are saved per output device and shared by every game layout. New setups start with
+combat on the side shakers, the ship on the seat, and big events everywhere. Speed and Heartbeat play
+all the time, so they start off. **Reset telemetry routes** goes back to that.
+
+Shaker Router only reads telemetry. It never sends actions to the game, and the data never leaves
+your PC. Shaker Router is an independent project and is not made or supported by Cloud Imperium Games.
+
 ## How the profiles work
 
 Star Citizen mixes for whatever your Windows default device is:

@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using NAudio.Wave;
 using ShakerRouter.Audio.Dsp;
+using ShakerRouter.Telemetry;
 
 namespace ShakerRouter.Audio;
 
@@ -13,6 +14,14 @@ public enum TestSignal
     Gunfire,
     Impact,
     Sweep,
+}
+
+/// <summary>What drives the shakers: captured game audio, live game telemetry, or both mixed.</summary>
+public enum SourceMode
+{
+    Audio,
+    Telemetry,
+    Both,
 }
 
 /// <summary>
@@ -52,6 +61,15 @@ public sealed class RoutingSnapshot
 
     public required bool[] Muted { get; init; }
 
+    /// <summary>Telemetry routes, flat [effect * OutputChannels + output], 0 to 1. Rows follow TelemetrySignals.All.</summary>
+    public required float[] TelemetryMatrix { get; init; }
+
+    /// <summary>Per telemetry effect level, 0.0 to 2.0. Scales that effect everywhere it is routed.</summary>
+    public required float[] TelemetryGains { get; init; }
+
+    /// <summary>Audio, telemetry or both. Global, not part of a profile.</summary>
+    public SourceMode Source { get; init; } = SourceMode.Audio;
+
     /// <summary>Master volume, 0.0 to 1.0. Scales every output on top of its own gain. Global, not part of a profile.</summary>
     public float MasterGain { get; init; } = 1.0f;
 
@@ -80,6 +98,8 @@ public sealed class RoutingSnapshot
         HighPassCutoffs = Fill(outputChannels, DefaultHighPassHz),
         PresetIds = Fill(outputChannels, string.Empty),
         Muted = new bool[outputChannels],
+        TelemetryMatrix = new float[TelemetrySignals.Count * outputChannels],
+        TelemetryGains = Fill(TelemetrySignals.Count, 1.0f),
     };
 
     public RoutingSnapshot Clone() => new()
@@ -94,6 +114,9 @@ public sealed class RoutingSnapshot
         HighPassCutoffs = (double[])HighPassCutoffs.Clone(),
         PresetIds = (string[])PresetIds.Clone(),
         Muted = (bool[])Muted.Clone(),
+        TelemetryMatrix = (float[])TelemetryMatrix.Clone(),
+        TelemetryGains = (float[])TelemetryGains.Clone(),
+        Source = Source,
         MasterGain = MasterGain,
         TestToneChannel = TestToneChannel,
         TestToneHz = TestToneHz,
@@ -104,6 +127,7 @@ public sealed class RoutingSnapshot
     };
 
     public float GetWeight(int input, int output) => Matrix[input * OutputChannels + output];
+    public float GetTelemetryWeight(int signal, int output) => TelemetryMatrix[signal * OutputChannels + output];
 
     private static T[] Fill<T>(int n, T value)
     {
@@ -151,6 +175,14 @@ public sealed class ChannelRouter : ISampleProvider
     private readonly float _smooth;
     private float _gameMix = 1f;
 
+    // Telemetry effects (audio thread only).
+    private readonly TelemetrySynth _synth;
+    private readonly int _sigCount;
+    private readonly float[] _sig;
+    private readonly float[] _telCurrent;   // smoothed effective weight: route * effect level
+    private readonly float[] _telTarget;
+    private float _telMix;
+
     // Test tone state (audio thread only).
     private int _activeToneChannel = -1;
     private double _tonePhase;
@@ -179,7 +211,8 @@ public sealed class ChannelRouter : ISampleProvider
 
     /// <param name="source">Captured game audio, IEEE float, interleaved, 8 slots.</param>
     /// <param name="outputFormat">Any format carrying the output channel count and sample rate.</param>
-    public ChannelRouter(ISampleProvider source, WaveFormat outputFormat)
+    /// <param name="telemetry">Live telemetry values for the telemetry effects. Null = none.</param>
+    public ChannelRouter(ISampleProvider source, WaveFormat outputFormat, TelemetryFeed? telemetry = null)
     {
         if (source.WaveFormat.SampleRate != outputFormat.SampleRate)
             throw new ArgumentException(
@@ -206,6 +239,12 @@ public sealed class ChannelRouter : ISampleProvider
         _mixTarget = new float[RoutingSnapshot.MaxInputs * _outCh];
         _outPeaks = new float[_outCh];
         _outPeakScratch = new float[_outCh];
+
+        _synth = new TelemetrySynth(telemetry ?? new TelemetryFeed(), _sampleRate);
+        _sigCount = _synth.Count;
+        _sig = new float[_sigCount];
+        _telCurrent = new float[_sigCount * _outCh];
+        _telTarget = new float[_sigCount * _outCh];
 
         for (int o = 0; o < _outCh; o++)
         {
@@ -271,6 +310,26 @@ public sealed class ChannelRouter : ISampleProvider
     public void SetMuted(int output, bool muted) =>
         Mutate(s => s.Muted[output] = muted);
 
+    public void SetTelemetryRoute(int signal, int output, float weight) =>
+        Mutate(s => s.TelemetryMatrix[signal * _outCh + output] = Math.Clamp(weight, 0f, 2f));
+
+    public void SetTelemetryGain(int signal, float gain) =>
+        Mutate(s => s.TelemetryGains[signal] = Math.Clamp(gain, 0f, 2f));
+
+    public void SetSource(SourceMode mode) =>
+        Replace(s => With(s, source: mode));
+
+    /// <summary>Loads a telemetry routing profile in one atomic swap. Arrays are copied.</summary>
+    public void LoadTelemetry(float[] matrix, float[] gains)
+    {
+        if (matrix.Length != _sigCount * _outCh || gains.Length != _sigCount)
+            throw new ArgumentException("Telemetry profile does not match this output device.");
+        Replace(s => With(s, telemetryMatrix: (float[])matrix.Clone(), telemetryGains: (float[])gains.Clone()));
+    }
+
+    /// <summary>Copies each telemetry effect's level over the last buffer (0..1), for the row meters.</summary>
+    public void ReadTelemetryPeaks(float[] into) => _synth.ReadPeaks(into);
+
     public void StartTestTone(int output, double hz, float level, bool pulsed, TestSignal signal) =>
         Replace(s => With(s, toneChannel: output, toneHz: Math.Clamp(hz, 20.0, 120.0),
                           toneLevel: Math.Clamp(level, 0f, 1f), pulsed: pulsed, signal: signal));
@@ -280,7 +339,7 @@ public sealed class ChannelRouter : ISampleProvider
 
     public void StopTestTone() => Replace(s => With(s, toneChannel: -1));
 
-    /// <summary>Load a whole profile in one atomic swap. Keeps the current test tone state and master volume.</summary>
+    /// <summary>Load a whole audio profile in one atomic swap. Keeps the test tone, master volume, source and telemetry routes.</summary>
     public void Load(RoutingSnapshot snapshot)
     {
         if (snapshot.OutputChannels != _outCh)
@@ -292,7 +351,10 @@ public sealed class ChannelRouter : ISampleProvider
             var next = snapshot.Clone();
             var merged = With(next, toneChannel: current.TestToneChannel, toneHz: current.TestToneHz,
                               toneLevel: current.TestToneLevel, pulsed: current.TestTonePulsed,
-                              signal: current.TestSignal, masterGain: current.MasterGain);
+                              signal: current.TestSignal, masterGain: current.MasterGain,
+                              telemetryMatrix: (float[])current.TelemetryMatrix.Clone(),
+                              telemetryGains: (float[])current.TelemetryGains.Clone(),
+                              source: current.Source);
             Volatile.Write(ref _snapshot, merged);
         }
     }
@@ -322,7 +384,8 @@ public sealed class ChannelRouter : ISampleProvider
 
     private static RoutingSnapshot With(RoutingSnapshot s, int? toneChannel = null,
         double? toneHz = null, float? toneLevel = null, bool? pulsed = null, TestSignal? signal = null,
-        float? masterGain = null) => new()
+        float? masterGain = null, float[]? telemetryMatrix = null, float[]? telemetryGains = null,
+        SourceMode? source = null) => new()
     {
         OutputChannels = s.OutputChannels,
         Matrix = (float[])s.Matrix.Clone(),
@@ -334,6 +397,9 @@ public sealed class ChannelRouter : ISampleProvider
         HighPassCutoffs = (double[])s.HighPassCutoffs.Clone(),
         PresetIds = (string[])s.PresetIds.Clone(),
         Muted = (bool[])s.Muted.Clone(),
+        TelemetryMatrix = telemetryMatrix ?? (float[])s.TelemetryMatrix.Clone(),
+        TelemetryGains = telemetryGains ?? (float[])s.TelemetryGains.Clone(),
+        Source = source ?? s.Source,
         MasterGain = masterGain ?? s.MasterGain,
         TestToneChannel = toneChannel ?? s.TestToneChannel,
         TestToneHz = toneHz ?? s.TestToneHz,
@@ -385,12 +451,32 @@ public sealed class ChannelRouter : ISampleProvider
                 _mixTarget[i * _outCh + o] = s.Matrix[i * _outCh + o] * ig;
         }
 
-        float gameMixTarget = (s.TestToneChannel >= 0 && s.MuteGameDuringTest) ? 0f : 1f;
+        for (int g = 0; g < _sigCount; g++)
+        {
+            float tg = s.TelemetryGains[g];
+            for (int o = 0; o < _outCh; o++)
+                _telTarget[g * _outCh + o] = s.TelemetryMatrix[g * _outCh + o] * tg;
+        }
+
+        bool toneMutes = s.TestToneChannel >= 0 && s.MuteGameDuringTest;
+        float gameMixTarget = toneMutes || s.Source == SourceMode.Telemetry ? 0f : 1f;
+        float telMixTarget = toneMutes || s.Source == SourceMode.Audio ? 0f : 1f;
+
+        // Skip the effect synth entirely while telemetry is off and faded out.
+        bool runSynth = telMixTarget > 0f || _telMix > 1e-4f;
+        if (runSynth) _synth.BeginBlock(frames);
+        else
+        {
+            Array.Clear(_sig, 0, _sigCount);
+            _synth.ClearPeaks();
+        }
 
         for (int f = 0; f < frames; f++)
         {
             float tone = NextToneSample(s);
             _gameMix += (gameMixTarget - _gameMix) * _smooth;
+            _telMix += (telMixTarget - _telMix) * _smooth;
+            if (runSynth) _synth.Next(_sig);
 
             int ib = f * _srcCh;
             int ob = offset + f * _outCh;
@@ -407,6 +493,20 @@ public sealed class ChannelRouter : ISampleProvider
                 }
 
                 sum *= _gameMix;
+
+                // 1b. Telemetry effects through their own matrix
+                if (runSynth)
+                {
+                    float tel = 0f;
+                    for (int g = 0; g < _sigCount; g++)
+                    {
+                        int k = g * _outCh + o;
+                        _telCurrent[k] += (_telTarget[k] - _telCurrent[k]) * _smooth;
+                        tel += _sig[g] * _telCurrent[k];
+                    }
+                    sum += tel * _telMix;
+                }
+
                 if (o == _activeToneChannel) sum += tone;
 
                 // 2. Low pass. Filter always runs so its state is warm; toggling crossfades dry/wet.
@@ -436,6 +536,7 @@ public sealed class ChannelRouter : ISampleProvider
             }
         }
 
+        if (runSynth) _synth.EndBlock();
         for (int o = 0; o < _outCh; o++) Volatile.Write(ref _outPeaks[o], _outPeakScratch[o]);
         return frames * _outCh;
     }

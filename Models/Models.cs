@@ -63,6 +63,21 @@ public sealed class RoutingProfileDto
     public string[]? PresetIds { get; set; }
 }
 
+/// <summary>
+/// Persisted telemetry routing for one output device. Keyed by effect id (see TelemetrySignals),
+/// so effects added in later versions start empty instead of breaking old profiles.
+/// </summary>
+public sealed class TelemetryProfileDto
+{
+    public int OutputChannels { get; set; }
+
+    /// <summary>Effect id to one weight per output (0 to 1).</summary>
+    public Dictionary<string, float[]> Routes { get; set; } = new();
+
+    /// <summary>Effect id to its level (0 to 2).</summary>
+    public Dictionary<string, float> Levels { get; set; } = new();
+}
+
 public sealed class AppSettings
 {
     public string? OutputDeviceId { get; set; }
@@ -80,4 +95,18 @@ public sealed class AppSettings
 
     /// <summary>Key: "{deviceId}|{SourceLayout}".</summary>
     public Dictionary<string, RoutingProfileDto> Profiles { get; set; } = new();
+
+    // Added in v0.3.0: telemetry mode.
+
+    /// <summary>"Audio", "Telemetry" or "Both".</summary>
+    public string Source { get; set; } = "Audio";
+
+    /// <summary>host:port of the game's telemetry service.</summary>
+    public string TelemetryAddress { get; set; } = "127.0.0.1:2942";
+
+    /// <summary>A passphrase pasted by hand, encrypted for this Windows user (DPAPI). Null = read it from the game profile.</summary>
+    public string? TelemetryPassphraseProtected { get; set; }
+
+    /// <summary>Key: output device id.</summary>
+    public Dictionary<string, TelemetryProfileDto> TelemetryProfiles { get; set; } = new();
 }

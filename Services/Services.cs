@@ -7,6 +7,7 @@ using System.Text.Json;
 using NAudio.CoreAudioApi;
 using ShakerRouter.Audio;
 using ShakerRouter.Models;
+using ShakerRouter.Telemetry;
 
 namespace ShakerRouter.Services;
 
@@ -198,6 +199,9 @@ public sealed class SettingsStore
             HighPassEnabled = d.HighPass is { } hp && hp.Length == n ? (bool[])hp.Clone() : new bool[n],
             HighPassCutoffs = d.HighPassCutoffs is { } hc && hc.Length == n ? (double[])hc.Clone() : Filled(n, RoutingSnapshot.DefaultHighPassHz),
             PresetIds = d.PresetIds is { } ids && ids.Length == n ? Array.ConvertAll(ids, x => x ?? string.Empty) : Filled(n, string.Empty),
+            // Telemetry routes are saved separately (TelemetryProfiles); Router.Load keeps the live ones.
+            TelemetryMatrix = new float[TelemetrySignals.Count * n],
+            TelemetryGains = Filled(TelemetrySignals.Count, 1f),
         };
     }
 }
@@ -266,5 +270,127 @@ public static class DefaultProfiles
         s.Cutoffs[output] = p.LowPassHz;
         s.HighPassEnabled[output] = p.HighPass;
         s.HighPassCutoffs[output] = p.HighPassHz;
+    }
+}
+
+/// <summary>Saving, loading and default routes for the telemetry matrix.</summary>
+public static class TelemetryProfiles
+{
+    public static TelemetryProfileDto ToDto(RoutingSnapshot s)
+    {
+        var dto = new TelemetryProfileDto { OutputChannels = s.OutputChannels };
+        for (int g = 0; g < TelemetrySignals.Count; g++)
+        {
+            string id = TelemetrySignals.All[g].Id;
+            var row = new float[s.OutputChannels];
+            Array.Copy(s.TelemetryMatrix, g * s.OutputChannels, row, 0, s.OutputChannels);
+            dto.Routes[id] = row;
+            dto.Levels[id] = s.TelemetryGains[g];
+        }
+        return dto;
+    }
+
+    /// <summary>Returns false when the stored profile doesn't fit the device anymore.</summary>
+    public static bool TryFromDto(TelemetryProfileDto? d, int outputChannels, out float[] matrix, out float[] gains)
+    {
+        int n = outputChannels;
+        matrix = new float[TelemetrySignals.Count * n];
+        gains = new float[TelemetrySignals.Count];
+        Array.Fill(gains, 1f);
+        if (d == null || d.OutputChannels != n) return false;
+
+        for (int g = 0; g < TelemetrySignals.Count; g++)
+        {
+            string id = TelemetrySignals.All[g].Id;
+            if (d.Routes.TryGetValue(id, out var row) && row != null && row.Length == n)
+                for (int o = 0; o < n; o++) matrix[g * n + o] = Math.Clamp(row[o], 0f, 2f);
+            if (d.Levels.TryGetValue(id, out float level))
+                gains[g] = Math.Clamp(level, 0f, 2f);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Starting routes. Like the audio defaults, assumes jacks 1 and 2 are the left and right
+    /// shakers and jack 3 is the seat. Combat goes left and right, the ship goes to the seat,
+    /// and big events hit everything.
+    /// </summary>
+    public static void CreateDefault(int outputChannels, out float[] matrix, out float[] gains)
+    {
+        int n = outputChannels;
+        matrix = new float[TelemetrySignals.Count * n];
+        gains = new float[TelemetrySignals.Count];
+        Array.Fill(gains, 1f);
+        if (n < 1) return;
+
+        int left = 0;
+        int right = n >= 2 ? 1 : 0;
+        int center = n >= 3 ? 2 : -1;
+
+        var m = matrix;
+        void Route(string id, int output, float weight)
+        {
+            int g = TelemetrySignals.IndexOf(id);
+            if (g >= 0 && output >= 0) m[g * n + output] = Math.Max(m[g * n + output], weight);
+        }
+        void Sides(string id, float w) { Route(id, left, w); Route(id, right, w); }
+        void Seat(string id, float w)
+        {
+            if (center >= 0) Route(id, center, w);
+            else Sides(id, w);
+        }
+        void All(string id, float w) { Sides(id, w); Seat(id, w); }
+
+        foreach (var id in new[] { "recoil", "hit", "shield_hit", "countermeasure", "stick_shaker", "missile_warning" })
+            Sides(id, 1f);
+        Sides("proximity", 0.6f);
+        Sides("ff_roll", 0.6f);
+        Sides("ff_lateral", 0.6f);
+
+        foreach (var id in new[] { "gforce", "boost", "boost_kick", "atmo", "engines", "qt_spool", "qt_travel", "gear_motor", "gear_lock", "seat" })
+            Seat(id, 1f);
+        foreach (var id in new[] { "ff_pitch", "ff_yaw", "ff_longitudinal", "ff_vertical" })
+            Seat(id, 0.6f);
+
+        foreach (var id in new[] { "touchdown", "hull_damage", "qt_jump", "death" })
+            All(id, 1f);
+
+        // Speed and heartbeat play all the time, so they start off. Turn them on if you like them.
+    }
+}
+
+/// <summary>Keeps a pasted telemetry passphrase encrypted for the current Windows user (DPAPI).</summary>
+public static class PassphraseStore
+{
+    private static readonly byte[] Entropy = System.Text.Encoding.UTF8.GetBytes("ShakerRouter.Telemetry");
+
+    public static string? Protect(string? passphrase)
+    {
+        if (string.IsNullOrEmpty(passphrase)) return null;
+        try
+        {
+            var bytes = System.Security.Cryptography.ProtectedData.Protect(
+                System.Text.Encoding.UTF8.GetBytes(passphrase), Entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser);
+            return Convert.ToBase64String(bytes);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static string? Unprotect(string? stored)
+    {
+        if (string.IsNullOrEmpty(stored)) return null;
+        try
+        {
+            var bytes = System.Security.Cryptography.ProtectedData.Unprotect(
+                Convert.FromBase64String(stored), Entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser);
+            return PassphraseLocator.Clean(System.Text.Encoding.UTF8.GetString(bytes));
+        }
+        catch
+        {
+            return null; // other user or machine: fall back to the game profile
+        }
     }
 }

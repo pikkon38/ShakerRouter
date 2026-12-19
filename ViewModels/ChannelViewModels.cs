@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Windows.Input;
 using ShakerRouter.Mvvm;
 using ShakerRouter.Services;
+using ShakerRouter.Telemetry;
 
 namespace ShakerRouter.ViewModels;
 
@@ -217,18 +218,82 @@ public sealed class InputRowViewModel : ObservableObject
     internal void Sync(double percent) => Set(ref _percent, Math.Round(percent), nameof(Percent));
 }
 
-/// <summary>One route: game input row to device output column, 0 to 100 percent.</summary>
+/// <summary>One telemetry effect (a row of the telemetry matrix).</summary>
+public sealed class TelemetryRowViewModel : ObservableObject
+{
+    private readonly MainViewModel _owner;
+    private double _level;
+    private double _percent = 100;
+    private bool _isTesting;
+
+    public TelemetryRowViewModel(MainViewModel owner, int index, TelemetrySignalInfo info, bool firstInGroup)
+    {
+        _owner = owner;
+        Index = index;
+        Info = info;
+        FirstInGroup = firstInGroup;
+        TestCommand = new RelayCommand(() => _owner.ToggleTelemetryTest(Index));
+    }
+
+    public int Index { get; }
+    public TelemetrySignalInfo Info { get; }
+    public string Name => Info.Name;
+    public string Group => Info.Group.ToUpperInvariant();
+    public string Description => Info.Description;
+    public bool FirstInGroup { get; }
+
+    public string KindText => Info.Kind switch
+    {
+        EffectKind.Rumble => "rumble",
+        EffectKind.Pulse => "pulse",
+        EffectKind.Heartbeat => "heartbeat",
+        _ => "hit",
+    };
+
+    public ObservableCollection<MatrixCellViewModel> Cells { get; } = new();
+    public ICommand TestCommand { get; }
+
+    /// <summary>Effect strength right now, 0..1.</summary>
+    public double Level
+    {
+        get => _level;
+        set => Set(ref _level, value);
+    }
+
+    /// <summary>Effect level, 0 to 200 percent. Scales this effect on every output.</summary>
+    public double Percent
+    {
+        get => _percent;
+        set
+        {
+            if (Set(ref _percent, Math.Round(Math.Clamp(value, 0, 200))))
+                _owner.OnTelemetryGainChanged(Index, _percent);
+        }
+    }
+
+    public bool IsTesting
+    {
+        get => _isTesting;
+        set => Set(ref _isTesting, value);
+    }
+
+    internal void Sync(double percent) => Set(ref _percent, Math.Round(percent), nameof(Percent));
+}
+
+/// <summary>One route: game input (or telemetry effect) row to device output column, 0 to 100 percent.</summary>
 public sealed class MatrixCellViewModel : ObservableObject
 {
     private readonly MainViewModel _owner;
+    private readonly bool _telemetry;
     private double _percent;
     private double _lastOnPercent = 100;
 
-    public MatrixCellViewModel(MainViewModel owner, int input, int output)
+    public MatrixCellViewModel(MainViewModel owner, int input, int output, bool telemetry = false)
     {
         _owner = owner;
         InputIndex = input;
         OutputIndex = output;
+        _telemetry = telemetry;
     }
 
     public int InputIndex { get; }
@@ -244,7 +309,8 @@ public sealed class MatrixCellViewModel : ObservableObject
             if (value > 0) _lastOnPercent = value;
             OnPropertyChanged(nameof(IsOn));
             OnPropertyChanged(nameof(Text));
-            _owner.OnRouteChanged(InputIndex, OutputIndex, (float)(value / 100.0));
+            if (_telemetry) _owner.OnTelemetryRouteChanged(InputIndex, OutputIndex, (float)(value / 100.0));
+            else _owner.OnRouteChanged(InputIndex, OutputIndex, (float)(value / 100.0));
         }
     }
 
