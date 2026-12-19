@@ -147,7 +147,7 @@ public sealed class TelemetryClient : IDisposable
             catch (Exception)
             {
                 Report(TelemetryState.Waiting,
-                    $"Telemetry: waiting for Star Citizen on {address}. Is server.game.telemetry.enabled = 1 in user.cfg?");
+                    $"Telemetry: waiting for Star Citizen on {address}. Check Options > Comms: Local Services Access = Local Only, Game Telemetry = Yes.");
                 delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 5));
             }
 

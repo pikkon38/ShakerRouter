@@ -195,7 +195,7 @@
                     <StackPanel Grid.Column="4" VerticalAlignment="Bottom">
                         <TextBlock Text="{Binding PassphraseSourceText}" Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap" />
                         <TextBlock Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"
-                                   Text="Turn telemetry on in the game: add server.game.telemetry.enabled = 1 to user.cfg in your game folder (e.g. ...\StarCitizen\LIVE)." />
+                                   Text="In the game: Options &gt; Comms, FOIP, VR &amp; Head Tracking. Set Local Services Access to Local Only and Game Telemetry to Yes. The passphrase is on the same page." />
                     </StackPanel>
                 </Grid>
 
