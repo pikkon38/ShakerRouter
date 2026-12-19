@@ -53,12 +53,14 @@ Everything saves automatically to `%AppData%\ShakerRouter\settings.json`.
 Star Citizen can share live game data with apps on your PC. Shaker Router can turn that data into
 effects you feel, instead of (or as well as) copying the game's sound.
 
-**Turn it on in the game.** Add this line to `user.cfg` in your game folder (for example
-`C:\Program Files\Roberts Space Industries\StarCitizen\LIVE\user.cfg`; create the file if it doesn't exist):
+**Turn it on in the game.** In **Options > Comms, FOIP, VR & Head Tracking**, at the bottom:
 
-```
-server.game.telemetry.enabled = 1
-```
+- **Local Services Access**: **Local Only** (anything but off)
+- **Game Telemetry**: **Yes**
+
+Shaker Router doesn't need Game Telemetry Actions or Debug Info. The **Game Telemetry Passphrase**
+is on the same page. (On older builds without these options, add `server.game.telemetry.enabled = 1`
+to `user.cfg` in your game folder instead.)
 
 **Turn it on in the app.** In the **What drives your shakers** bar at the top, pick **Telemetry** or **Both**:
 
