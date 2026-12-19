@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using ShakerRouter.Telemetry;
 
 namespace ShakerRouter.Audio;
 
@@ -30,7 +31,8 @@ public sealed class AudioEngine : IDisposable
     /// <summary>Raised from an audio thread when playback stops on its own (device unplugged, etc).</summary>
     public event Action<string>? OutputStopped;
 
-    public void Start(string deviceId, AudioClientShareMode shareMode, string processName)
+    /// <param name="telemetry">Live telemetry for the telemetry effects. Shared, outlives the engine.</param>
+    public void Start(string deviceId, AudioClientShareMode shareMode, string processName, TelemetryFeed telemetry)
     {
         Stop();
 
@@ -46,7 +48,7 @@ public sealed class AudioEngine : IDisposable
             ReadFully = true,
         };
 
-        Router = new ChannelRouter(_buffer.ToSampleProvider(), format);
+        Router = new ChannelRouter(_buffer.ToSampleProvider(), format, telemetry);
         var bytes = new SampleToBytesProvider(Router, format, kind);
 
         int latencyMs = shareMode == AudioClientShareMode.Shared ? 30 : 20;

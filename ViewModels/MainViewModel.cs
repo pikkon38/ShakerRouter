@@ -11,6 +11,7 @@ using ShakerRouter.Audio;
 using ShakerRouter.Models;
 using ShakerRouter.Mvvm;
 using ShakerRouter.Services;
+using ShakerRouter.Telemetry;
 
 namespace ShakerRouter.ViewModels;
 
@@ -26,12 +27,20 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly SettingsStore _store = new();
     private readonly AppSettings _settings;
     private readonly AudioEngine _engine = new();
+    private readonly TelemetryFeed _feed = new();
+    private readonly TelemetryClient _telemetry;
     private readonly DispatcherTimer _meterTimer;
     private readonly DispatcherTimer _defaultDeviceTimer;
     private readonly DispatcherTimer _saveTimer;
 
     private float[] _inPeaks = new float[RoutingSnapshot.MaxInputs];
     private float[] _outPeaks = Array.Empty<float>();
+    private readonly float[] _telPeaks = new float[TelemetrySignals.Count];
+    private SourceOption _source;
+    private string _telemetryAddress;
+    private string? _manualPassphrase;
+    private string _telemetryStatus = "Telemetry off";
+    private int _telemetryTesting = -1;
 
     private OutputDeviceInfo? _selectedDevice;
     private string _selectedProcess;
@@ -70,12 +79,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _testSignal = TestSignalOption.Find(_settings.TestSignal);
         _isEnabled = _settings.Enabled;
         _masterVolume = Math.Round(Math.Clamp(_settings.MasterVolume, 0, 100));
+        _source = SourceOption.Find(_settings.Source);
+        _telemetryAddress = string.IsNullOrWhiteSpace(_settings.TelemetryAddress) ? TelemetryClient.DefaultAddress : _settings.TelemetryAddress.Trim();
+        _manualPassphrase = PassphraseStore.Unprotect(_settings.TelemetryPassphraseProtected);
+
+        _telemetry = new TelemetryClient(_feed);
+        _telemetry.StatusChanged += (_, text) => _dispatcher.InvokeAsync(() => TelemetryStatus = text);
 
         RefreshCommand = new RelayCommand(RefreshLists);
         CheckUpdatesCommand = new RelayCommand(() => _ = CheckForUpdatesAsync(userInitiated: true), () => !_updateBusy);
         InstallUpdateCommand = new RelayCommand(() => _ = InstallUpdateAsync(), () => _availableUpdate != null && !_updateBusy);
         ResetProfileCommand = new RelayCommand(ResetProfile);
-        StopTestCommand = new RelayCommand(() => SetTestChannel(-1));
+        StopTestCommand = new RelayCommand(() => { SetTestChannel(-1); SetTelemetryTest(-1); });
+        ResetTelemetryCommand = new RelayCommand(ResetTelemetryProfile);
 
         _engine.CaptureStatusChanged += s => _dispatcher.InvokeAsync(() => CaptureStatus = s);
         _engine.OutputStopped += reason => _dispatcher.InvokeAsync(() =>
@@ -86,6 +102,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _engineDeviceId = null;
             ClearMatrix();
             Set(ref _isEnabled, false, nameof(IsEnabled));
+            UpdateTelemetryClient();
         });
 
         _meterTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Background, (_, _) => UpdateMeters(), _dispatcher);
@@ -104,6 +121,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         UpdateService.CleanupOldFiles();
         _ = CheckForUpdatesAsync(userInitiated: false);
         if (_isEnabled) StartEngine();
+        UpdateTelemetryClient();
     }
 
     // ------------------------------------------------------------------
@@ -117,10 +135,94 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<OutputChannelViewModel> Outputs { get; } = new();
     public ObservableCollection<InputRowViewModel> Inputs { get; } = new();
+    public ObservableCollection<TelemetryRowViewModel> TelemetryRows { get; } = new();
 
     public ICommand RefreshCommand { get; }
     public ICommand ResetProfileCommand { get; }
     public ICommand StopTestCommand { get; }
+    public ICommand ResetTelemetryCommand { get; }
+
+    // ------------------------------------------------------------------
+    // Source: game audio, telemetry or both
+    // ------------------------------------------------------------------
+
+    public IReadOnlyList<SourceOption> SourceOptions => SourceOption.All;
+
+    public SourceOption SelectedSource
+    {
+        get => _source;
+        set
+        {
+            if (value == null || !Set(ref _source, value)) return;
+            _settings.Source = value.Mode.ToString();
+            _engine.Router?.SetSource(value.Mode);
+            if (value.Mode == SourceMode.Audio) SetTelemetryTest(-1);
+            OnPropertyChanged(nameof(ShowAudioMatrix));
+            OnPropertyChanged(nameof(ShowTelemetry));
+            OnPropertyChanged(nameof(SourceDescription));
+            UpdateTelemetryClient();
+            ScheduleSave();
+        }
+    }
+
+    public string SourceDescription => _source.Description;
+    public bool ShowAudioMatrix => _source.Mode != SourceMode.Telemetry;
+    public bool ShowTelemetry => _source.Mode != SourceMode.Audio;
+
+    public string TelemetryStatus
+    {
+        get => _telemetryStatus;
+        private set => Set(ref _telemetryStatus, value);
+    }
+
+    /// <summary>host:port of the game's telemetry service. 127.0.0.1:2942 unless you changed it in the game.</summary>
+    public string TelemetryAddress
+    {
+        get => _telemetryAddress;
+        set
+        {
+            value = string.IsNullOrWhiteSpace(value) ? TelemetryClient.DefaultAddress : value.Trim();
+            if (!Set(ref _telemetryAddress, value)) return;
+            _settings.TelemetryAddress = value;
+            ScheduleSave();
+            if (_telemetry.IsRunning) UpdateTelemetryClient(restart: true);
+        }
+    }
+
+    public bool HasManualPassphrase => _manualPassphrase != null;
+    internal string? ManualPassphrase => _manualPassphrase;
+
+    public string PassphraseSourceText => _manualPassphrase != null
+        ? "Using the passphrase you pasted. Clear the box to read it from your game profile again."
+        : "Read from your game profile automatically. Paste one here to override it.";
+
+    /// <summary>A passphrase pasted by hand. Empty = read it from the game profile.</summary>
+    internal void SetManualPassphrase(string? pasted)
+    {
+        string? clean = PassphraseLocator.Clean(pasted);
+        if (clean == _manualPassphrase) return;
+        _manualPassphrase = clean;
+        _settings.TelemetryPassphraseProtected = PassphraseStore.Protect(clean);
+        OnPropertyChanged(nameof(HasManualPassphrase));
+        OnPropertyChanged(nameof(PassphraseSourceText));
+        ScheduleSave();
+        if (_telemetry.IsRunning) UpdateTelemetryClient(restart: true);
+    }
+
+    /// <summary>Runs the telemetry connection while routing is on and the source uses telemetry.</summary>
+    private void UpdateTelemetryClient(bool restart = false)
+    {
+        bool want = _isEnabled && _source.Mode != SourceMode.Audio;
+        if (!want)
+        {
+            if (_telemetry.IsRunning) _telemetry.Stop();
+            return;
+        }
+        if (_telemetry.IsRunning && !restart) return;
+
+        string process = _selectedProcess;
+        _telemetry.Start(_telemetryAddress, () => _manualPassphrase ?? PassphraseLocator.Find(process));
+    }
     public ICommand CheckUpdatesCommand { get; }
     public ICommand InstallUpdateCommand { get; }
 
@@ -281,6 +383,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             ScheduleSave();
             if (value) StartEngine();
             else StopEngine();
+            UpdateTelemetryClient();
         }
     }
 
@@ -420,8 +523,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             try
             {
                 _engineDeviceId = null;
-                _engine.Start(device.Id, mode, _selectedProcess);
+                _engine.Start(device.Id, mode, _selectedProcess, _feed);
                 _engine.Router?.SetMasterGain((float)(_masterVolume / 100.0));
+                _engine.Router?.SetSource(_source.Mode);
                 _engineDeviceId = device.Id;
             }
             catch (Exception ex)
@@ -436,6 +540,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             OutputStatus = $"Output: {device.Name} ({_engine.OutputFormatDescription})";
             BuildMatrix(device);
             ApplyLayout(ResolveLayout(), force: true);
+            LoadTelemetryProfile();
         }
         finally
         {
@@ -449,6 +554,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _engine.Stop();
         _engineDeviceId = null;
         ClearMatrix();
+        SetTelemetryTest(-1);
         OutputStatus = "Stopped";
         CaptureStatus = "Idle";
     }
@@ -471,6 +577,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             Inputs.Add(row);
         }
 
+        TelemetryRows.Clear();
+        string? lastGroup = null;
+        for (int g = 0; g < TelemetrySignals.Count; g++)
+        {
+            var info = TelemetrySignals.All[g];
+            var row = new TelemetryRowViewModel(this, g, info, info.Group != lastGroup);
+            lastGroup = info.Group;
+            for (int o = 0; o < outCount; o++)
+                row.Cells.Add(new MatrixCellViewModel(this, g, o, telemetry: true));
+            TelemetryRows.Add(row);
+        }
+
         _outPeaks = new float[outCount];
     }
 
@@ -478,6 +596,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         Outputs.Clear();
         Inputs.Clear();
+        TelemetryRows.Clear();
+        _telemetryTesting = -1;
+        _feed.TestSignal = -1;
         _outPeaks = Array.Empty<float>();
         _testingChannel = -1;
     }
@@ -542,6 +663,68 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ScheduleSave();
     }
 
+    // ------------------------------------------------------------------
+    // Telemetry profile (one per output device, shared by every game layout)
+    // ------------------------------------------------------------------
+
+    private void LoadTelemetryProfile()
+    {
+        var router = _engine.Router;
+        var deviceId = _engineDeviceId;
+        if (router == null || deviceId == null) return;
+
+        _settings.TelemetryProfiles.TryGetValue(deviceId, out var dto);
+        if (!TelemetryProfiles.TryFromDto(dto, router.OutputChannels, out var matrix, out var gains))
+            TelemetryProfiles.CreateDefault(router.OutputChannels, out matrix, out gains);
+
+        router.LoadTelemetry(matrix, gains);
+        SyncTelemetryFromSnapshot(router.Current);
+    }
+
+    private void ResetTelemetryProfile()
+    {
+        var router = _engine.Router;
+        if (router == null) return;
+        TelemetryProfiles.CreateDefault(router.OutputChannels, out var matrix, out var gains);
+        router.LoadTelemetry(matrix, gains);
+        SyncTelemetryFromSnapshot(router.Current);
+        ScheduleSave();
+    }
+
+    private void SyncTelemetryFromSnapshot(RoutingSnapshot s)
+    {
+        foreach (var row in TelemetryRows)
+        {
+            row.Sync(s.TelemetryGains[row.Index] * 100.0);
+            foreach (var cell in row.Cells)
+                cell.Sync(s.GetTelemetryWeight(cell.InputIndex, cell.OutputIndex));
+        }
+    }
+
+    internal void OnTelemetryRouteChanged(int signal, int output, float weight)
+    {
+        _engine.Router?.SetTelemetryRoute(signal, output, weight);
+        ScheduleSave();
+    }
+
+    internal void OnTelemetryGainChanged(int signal, double percent)
+    {
+        _engine.Router?.SetTelemetryGain(signal, (float)(percent / 100.0));
+        ScheduleSave();
+    }
+
+    internal void ToggleTelemetryTest(int signal) => SetTelemetryTest(_telemetryTesting == signal ? -1 : signal);
+
+    /// <summary>Plays one telemetry effect at full strength through its routes, so you can feel where it goes.</summary>
+    private void SetTelemetryTest(int signal)
+    {
+        _telemetryTesting = _engine.Router == null ? -1 : signal;
+        _feed.TestSignal = _telemetryTesting;
+        if (_telemetryTesting >= 0) SetTestChannel(-1); // the output test tone would mute it
+        foreach (var row in TelemetryRows)
+            row.IsTesting = row.Index == _telemetryTesting;
+    }
+
     private void ScheduleSave()
     {
         _saveTimer.Stop();
@@ -554,7 +737,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         var router = _engine.Router;
         var deviceId = _engineDeviceId;
         if (router != null && deviceId != null)
-            _settings.Profiles[SettingsStore.ProfileKey(deviceId, _activeLayout)] = SettingsStore.ToDto(router.Current);
+        {
+            var current = router.Current;
+            _settings.Profiles[SettingsStore.ProfileKey(deviceId, _activeLayout)] = SettingsStore.ToDto(current);
+            _settings.TelemetryProfiles[deviceId] = TelemetryProfiles.ToDto(current);
+        }
         _store.Save(_settings);
     }
 
@@ -639,6 +826,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         var router = _engine.Router;
         _testingChannel = router == null ? -1 : output;
 
+        if (_testingChannel >= 0 && _telemetryTesting >= 0)
+        {
+            _telemetryTesting = -1;
+            _feed.TestSignal = -1;
+            foreach (var row in TelemetryRows) row.IsTesting = false;
+        }
+
         if (router != null)
         {
             if (_testingChannel >= 0) router.StartTestTone(_testingChannel, _toneHz, (float)(_toneLevel / 100.0), _tonePulsed, _testSignal.Signal);
@@ -670,6 +864,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             Inputs[i].Level = Ballistics(Inputs[i].Level, _inPeaks[i]);
         for (int o = 0; o < Outputs.Count && o < _outPeaks.Length; o++)
             Outputs[o].Level = Ballistics(Outputs[o].Level, _outPeaks[o]);
+
+        if (ShowTelemetry && TelemetryRows.Count > 0)
+        {
+            router.ReadTelemetryPeaks(_telPeaks);
+            for (int g = 0; g < TelemetryRows.Count && g < _telPeaks.Length; g++)
+            {
+                // Linear: effect strength 0..1. Instant attack, smooth release.
+                double v = Math.Clamp(_telPeaks[g], 0f, 1f);
+                double prev = TelemetryRows[g].Level;
+                TelemetryRows[g].Level = v >= prev ? v : prev * 0.85;
+            }
+        }
 
         double sweepHz = _testingChannel >= 0 && _testSignal.Signal == TestSignal.Sweep ? router.CurrentSweepHz : 0;
         SweepReadout = sweepHz > 0 ? $"Now: {sweepHz:0} Hz" : string.Empty;
@@ -751,8 +957,27 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _defaultDeviceTimer.Stop();
         _saveTimer.Stop();
         if (!_skipSaveOnDispose) SaveNow();
+        _telemetry.Dispose();
         _engine.Dispose();
     }
+}
+
+public sealed class SourceOption
+{
+    public required SourceMode Mode { get; init; }
+    public required string Name { get; init; }
+    public required string Description { get; init; }
+    public override string ToString() => Name;
+
+    public static readonly IReadOnlyList<SourceOption> All = new List<SourceOption>
+    {
+        new() { Mode = SourceMode.Audio,     Name = "Game audio", Description = "Copies the game's sound to your shakers through the audio matrix." },
+        new() { Mode = SourceMode.Telemetry, Name = "Telemetry",  Description = "Effects made from live game data (speed, G, hits, landing...). No game audio." },
+        new() { Mode = SourceMode.Both,      Name = "Both",       Description = "Game audio and telemetry effects mixed together." },
+    };
+
+    public static SourceOption Find(string? name) =>
+        All.FirstOrDefault(o => string.Equals(o.Mode.ToString(), name, StringComparison.OrdinalIgnoreCase)) ?? All[0];
 }
 
 public sealed class TestSignalOption

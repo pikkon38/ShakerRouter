@@ -24,6 +24,18 @@ public partial class MainWindow : Window
 
         _vm = new MainViewModel(Dispatcher);
         DataContext = _vm;
+
+        // A passphrase pasted earlier: show it as dots so clearing the box goes back to the game profile.
+        _loadingPassphrase = true;
+        PassphraseBox.Password = _vm.ManualPassphrase ?? string.Empty;
+        _loadingPassphrase = false;
+    }
+
+    private bool _loadingPassphrase;
+
+    private void Passphrase_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_loadingPassphrase) _vm.SetManualPassphrase(PassphraseBox.Password);
     }
 
     /// <summary>Scroll over a fader: 5% per notch, 1% with Shift. Keeps the page from scrolling.</summary>
@@ -39,6 +51,9 @@ public partial class MainWindow : Window
                 break;
             case InputRowViewModel row:
                 row.Percent += steps * (fine ? 1 : 5);
+                break;
+            case TelemetryRowViewModel effect:
+                effect.Percent += steps * (fine ? 1 : 5);
                 break;
             case MainViewModel vm:
                 vm.MasterVolume += steps * (fine ? 1 : 5);
